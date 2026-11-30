@@ -1,0 +1,288 @@
+"""
+Analisis Nutrisi Menu - Tampilan GUI
+Hubungan antara Karbohidrat (X) dan Kalori (Y) dari menu.csv
+
+Jalankan:
+    pip install pandas matplotlib scipy
+    python analisis_menu_gui.py
+
+Letakkan menu.csv di folder yang sama dengan file ini
+(atau pilih file lain lewat tombol "Buka CSV").
+"""
+
+import os
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+import pandas as pd
+from scipy import stats
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
+FILE_DEFAULT = "menu.csv"
+
+
+# ---------- Fungsi analisis ----------
+def kekuatan_hubungan(r):
+    a = abs(r)
+    if a >= 0.80:
+        return "sangat kuat"
+    if a >= 0.60:
+        return "kuat"
+    if a >= 0.40:
+        return "sedang"
+    if a >= 0.20:
+        return "lemah"
+    return "sangat lemah"
+
+
+def arah_hubungan(r):
+    if r > 0:
+        return "positif"
+    if r < 0:
+        return "negatif"
+    return "tidak ada"
+
+
+LEBAR_KHUSUS = {"Item": 190, "Serving Size": 140, "Category": 90}
+
+
+def isi_tabel(tree, df, lebar=95, format_angka=None):
+    """Mengisi Treeview dengan isi DataFrame."""
+    tree.delete(*tree.get_children())
+    tree["columns"] = list(df.columns)
+    for kolom in df.columns:
+        tree.heading(kolom, text=kolom)
+        tree.column(
+            kolom, width=LEBAR_KHUSUS.get(kolom, lebar), minwidth=60,
+            stretch=False, anchor="center" if kolom not in ("Item", "Serving Size") else "w",
+        )
+    for _, baris in df.iterrows():
+        nilai = []
+        for v in baris:
+            if format_angka and isinstance(v, float):
+                nilai.append(format_angka(v))
+            else:
+                nilai.append(v)
+        tree.insert("", "end", values=nilai)
+
+
+def tabel_dengan_scroll(parent, tinggi):
+    """Membuat Treeview dengan scrollbar vertikal dan horizontal."""
+    frame = ttk.Frame(parent)
+    tree = ttk.Treeview(frame, show="headings", height=tinggi, selectmode="browse")
+    tree.column("#0", width=0, stretch=False)
+    sy = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+    sx = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+    tree.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+    tree.grid(row=0, column=0, sticky="nsew")
+    sy.grid(row=0, column=1, sticky="ns")
+    sx.grid(row=1, column=0, sticky="ew")
+    frame.rowconfigure(0, weight=1)
+    frame.columnconfigure(0, weight=1)
+    return frame, tree
+
+
+# ---------- Aplikasi ----------
+class AplikasiMenu(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Analisis Nutrisi Menu - Karbohidrat vs Kalori")
+        self.geometry("1280x800")
+        self.minsize(1000, 640)
+
+        self.df = None
+        self.model = None  # (m, c, r, p, stderr)
+
+        self._bangun_ui()
+
+        self.after(150, self._atur_sash)
+
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), FILE_DEFAULT)
+        if os.path.exists(path):
+            self.muat_data(path)
+        else:
+            self.after(200, self.buka_csv)
+
+    # ----- Tata letak -----
+    def _bangun_ui(self):
+        # Bar atas
+        atas = ttk.Frame(self, padding=(10, 8))
+        atas.pack(fill="x")
+        ttk.Label(
+            atas,
+            text="Analisis Nutrisi Menu: Hubungan Karbohidrat dan Kalori",
+            font=("Segoe UI", 14, "bold"),
+        ).pack(side="left")
+        ttk.Button(atas, text="Buka CSV...", command=self.buka_csv).pack(side="right")
+        self.lbl_file = ttk.Label(atas, text="", foreground="#666")
+        self.lbl_file.pack(side="right", padx=10)
+
+        # Dua kolom: kiri (data) dan kanan (grafik + analisis)
+        self.utama = utama = ttk.PanedWindow(self, orient="horizontal")
+        utama.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        kiri = ttk.Frame(utama)
+        kanan = ttk.Frame(utama)
+        utama.add(kiri, weight=3)
+        utama.add(kanan, weight=2)
+
+        # --- Kiri: tabel data + statistik deskriptif ---
+        box_data = ttk.LabelFrame(kiri, text="Data menu (menu.csv)", padding=4)
+        box_data.pack(fill="both", expand=True)
+        frame_data, self.tree_data = tabel_dengan_scroll(box_data, tinggi=10)
+        frame_data.pack(fill="both", expand=True)
+        self.lbl_info = ttk.Label(box_data, text="", foreground="#444")
+        self.lbl_info.pack(anchor="w", pady=(4, 0))
+
+        box_stat = ttk.LabelFrame(kiri, text="Statistik sebaran data (describe)", padding=4)
+        box_stat.pack(fill="both", expand=True, pady=(8, 0))
+        frame_stat, self.tree_stat = tabel_dengan_scroll(box_stat, tinggi=8)
+        frame_stat.pack(fill="both", expand=True)
+
+        # --- Kanan: grafik ---
+        box_plot = ttk.LabelFrame(kanan, text="Grafik regresi linear", padding=4)
+        box_plot.pack(fill="both", expand=True)
+        self.fig = Figure(figsize=(5, 2.8), dpi=100)
+        self.ax = self.fig.add_subplot(111)
+        self.canvas = FigureCanvasTkAgg(self.fig, master=box_plot)
+        self.canvas.get_tk_widget().pack(fill="both", expand=True)
+
+        # --- Kanan: ringkasan dan hasil analisis ---
+        box_hasil = ttk.LabelFrame(kanan, text="Ringkasan dan hasil analisis", padding=6)
+        box_hasil.pack(fill="x", pady=(8, 0))
+        self.txt_hasil = tk.Text(
+            box_hasil, height=12, wrap="word", font=("Consolas", 10),
+            relief="flat", background=self.cget("background"),
+        )
+        self.txt_hasil.pack(fill="x")
+
+        # --- Kanan: prediksi ---
+        box_pred = ttk.LabelFrame(kanan, text="Prediksi kalori", padding=6)
+        box_pred.pack(fill="x", pady=(8, 0))
+        ttk.Label(box_pred, text="Karbohidrat (gram):").grid(row=0, column=0, sticky="w")
+        self.var_x = tk.StringVar(value="30")
+        entri = ttk.Entry(box_pred, textvariable=self.var_x, width=10)
+        entri.grid(row=0, column=1, padx=6)
+        entri.bind("<Return>", lambda e: self.hitung_prediksi())
+        ttk.Button(box_pred, text="Hitung", command=self.hitung_prediksi).grid(row=0, column=2)
+        self.lbl_pred = ttk.Label(box_pred, text="", wraplength=420, justify="left")
+        self.lbl_pred.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        # Grafik dipasang paling akhir agar mengisi sisa ruang
+        # (kotak hasil dan prediksi selalu terlihat penuh)
+        box_plot.pack_forget()
+        box_hasil.pack_forget()
+        box_pred.pack_forget()
+        box_pred.pack(side="bottom", fill="x", pady=(8, 0))
+        box_hasil.pack(side="bottom", fill="x", pady=(8, 0))
+        box_plot.pack(side="top", fill="both", expand=True)
+
+    def _atur_sash(self):
+        """Bagi lebar jendela: kiri (data) 55%, kanan (grafik) 45%."""
+        self.update_idletasks()
+        self.utama.sashpos(0, int(self.utama.winfo_width() * 0.55))
+
+    # ----- Memuat data -----
+    def buka_csv(self):
+        path = filedialog.askopenfilename(
+            title="Pilih file CSV menu", filetypes=[("CSV", "*.csv"), ("Semua file", "*.*")]
+        )
+        if path:
+            self.muat_data(path)
+
+    def muat_data(self, path):
+        try:
+            df = pd.read_csv(path)
+            for kolom in ("Category", "Item", "Carbohydrates", "Calories"):
+                if kolom not in df.columns:
+                    raise ValueError(f"Kolom '{kolom}' tidak ditemukan di CSV.")
+        except Exception as e:
+            messagebox.showerror("Gagal membuka file", str(e))
+            return
+
+        self.df = df
+        self.lbl_file.config(text=os.path.basename(path))
+        self.tampilkan_semua()
+
+    # ----- Menampilkan semua hasil -----
+    def tampilkan_semua(self):
+        df = self.df
+        x, y = df["Carbohydrates"], df["Calories"]
+
+        # Tabel data
+        isi_tabel(self.tree_data, df)
+        self.lbl_info.config(
+            text=f"{len(df)} menu, {df.shape[1]} kolom, {df['Category'].nunique()} kategori"
+        )
+
+        # Tabel describe
+        desc = df.describe().round(2)
+        desc.insert(0, "Statistik", desc.index)
+        isi_tabel(self.tree_stat, desc, lebar=95)
+
+        # Regresi linear
+        self.model = stats.linregress(x, y)
+        m, c, r, p, stderr = self.model
+
+        # Grafik
+        self.ax.clear()
+        self.ax.scatter(x, y, label="Data menu")
+        urut = x.sort_values()
+        self.ax.plot(urut, m * urut + c, color="red", label=f"y = {m:.3f}x + {c:.3f}")
+        self.ax.set_title("Hubungan karbohidrat dan kalori")
+        self.ax.set_xlabel("Karbohidrat")
+        self.ax.set_ylabel("Kalori")
+        self.ax.legend()
+        self.ax.grid(alpha=0.3)
+        self.fig.tight_layout()
+        self.canvas.draw()
+
+        # Teks hasil
+        idx_max = y.idxmax()
+        teks = (
+            f"Rata-rata kalori      : {y.mean():.2f}\n"
+            f"Kalori tertinggi      : {y.max()} ({df.loc[idx_max, 'Item']})\n"
+            f"Gradien (m)           : {m:.4f}\n"
+            f"Konstanta (c)         : {c:.4f}\n"
+            f"Korelasi (r)          : {r:.3f}\n"
+            f"R kuadrat (r^2)       : {r ** 2:.3f}\n"
+            f"p-value               : {p:.4f}\n"
+            f"Standard error        : {stderr:.4f}\n\n"
+            f"Kesimpulan: hubungan karbohidrat dan kalori {arah_hubungan(r)} "
+            f"dan {kekuatan_hubungan(r)}.\n"
+            f"Catatan: korelasi menunjukkan hubungan linear, bukan sebab-akibat."
+        )
+        self.txt_hasil.config(state="normal")
+        self.txt_hasil.delete("1.0", "end")
+        self.txt_hasil.insert("1.0", teks)
+        self.txt_hasil.config(state="disabled")
+
+        self.hitung_prediksi()
+
+    # ----- Prediksi -----
+    def hitung_prediksi(self):
+        if self.model is None:
+            return
+        try:
+            nilai = float(self.var_x.get().replace(",", "."))
+        except ValueError:
+            self.lbl_pred.config(text="Masukkan angka yang valid.", foreground="red")
+            return
+
+        m, c = self.model[0], self.model[1]
+        hasil = m * nilai + c
+        x = self.df["Carbohydrates"]
+        teks = f"Karbohidrat {nilai:g} g  ->  prediksi kalori = {hasil:.2f}"
+        warna = "black"
+        if nilai < x.min() or nilai > x.max():
+            teks += (
+                f"\nPeringatan: di luar rentang data ({x.min():g}-{x.max():g} g). "
+                f"Ini ekstrapolasi, hasilnya tidak andal."
+            )
+            warna = "#b45309"
+        self.lbl_pred.config(text=teks, foreground=warna)
+
+
+if __name__ == "__main__":
+    AplikasiMenu().mainloop()
